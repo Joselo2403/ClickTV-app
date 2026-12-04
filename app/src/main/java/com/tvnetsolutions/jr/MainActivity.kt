@@ -95,7 +95,9 @@ class MainActivity : Activity() {
     private lateinit var cm: ConnectivityManager
     private lateinit var noNet: LinearLayout
     private lateinit var noNetWifiButton: Button
+    private lateinit var noNetRetryButton: Button
     private var noNetworkOpen = false
+    private var noNetSel = 0
     private val lostCheck = Runnable { if (opened && !isOnline()) showNoNetwork() }
     private val netCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) { main.post { onNetworkBack() } }
@@ -282,7 +284,8 @@ class MainActivity : Activity() {
         }
         noNetWifiButton = button("Conectarme al Wi-Fi") { openSystemSettings(Settings.ACTION_WIFI_SETTINGS) }
         noNetButtons.addView(noNetWifiButton, linear(dp(260), dp(58)).apply { rightMargin = dp(12) })
-        noNetButtons.addView(button("Reintentar") { retryNetworkNow() }, linear(dp(200), dp(58)).apply { leftMargin = dp(12) })
+        noNetRetryButton = button("Reintentar") { retryNetworkNow() }
+        noNetButtons.addView(noNetRetryButton, linear(dp(200), dp(58)).apply { leftMargin = dp(12) })
         noNet.addView(noNetButtons, linear(-2, -2, Gravity.CENTER_HORIZONTAL))
         noNet.addView(text("Usá las flechas y OK del control remoto", 13, Color.LTGRAY, false).apply {
             gravity = Gravity.CENTER
@@ -908,11 +911,18 @@ class MainActivity : Activity() {
             }
             return true
         }
-        // Con el aviso de SIN INTERNET en pantalla, las flechas y OK mueven el foco
-        // entre sus dos botones (navegación estándar de Android). VOLVER no cierra la app.
+        // Con el aviso de SIN INTERNET en pantalla manejamos las teclas a mano
+        // (como la guía de canales): algunas TV Box no pasan el foco a los botones
+        // de forma automática, así que las flechas mueven la selección y OK ejecuta.
         if (noNetworkOpen) {
-            if (event.keyCode == KeyEvent.KEYCODE_BACK) return true
-            return super.dispatchKeyEvent(event)
+            if (event.action == KeyEvent.ACTION_DOWN) when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_UP -> { noNetSel = 0; paintNoNetSelection() }
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_DOWN -> { noNetSel = 1; paintNoNetSelection() }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
+                    if (noNetSel == 0) openSystemSettings(Settings.ACTION_WIFI_SETTINGS) else retryNetworkNow()
+            }
+            // Consumimos TODO (VOLVER incluido) para que nada cierre la app ni cambie de canal.
+            return true
         }
         if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
         technicalMenuGesture.reset()
@@ -971,6 +981,13 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
+    /** Marca visualmente el botón elegido del aviso SIN INTERNET. El color de
+     *  "elegido" es el mismo acento que usa el foco normal, para que se vea igual. */
+    private fun paintNoNetSelection() {
+        noNetWifiButton.background = rounded(if (noNetSel == 0) accent else Color.rgb(32, 85, 91), 11)
+        noNetRetryButton.background = rounded(if (noNetSel == 1) accent else Color.rgb(32, 85, 91), 11)
+    }
+
     private fun isOnline(): Boolean {
         val active = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(active) ?: return false
@@ -986,7 +1003,8 @@ class MainActivity : Activity() {
         info.visibility = View.GONE
         status.visibility = View.GONE
         noNet.visibility = View.VISIBLE
-        noNet.post { noNetWifiButton.requestFocus() }
+        noNetSel = 0
+        paintNoNetSelection()
     }
 
     private fun hideNoNetwork() {
