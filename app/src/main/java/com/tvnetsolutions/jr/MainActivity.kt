@@ -2,7 +2,11 @@ package com.tvnetsolutions.jr
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.provider.Settings
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
@@ -87,6 +91,17 @@ class MainActivity : Activity() {
     private var numeric = ""
     // Click TV 012: gesto aislado; ninguna pulsación individual de MENU abre ajustes.
     private val technicalMenuGesture = TechnicalMenuGesture()
+    // Click TV 017: aviso al cliente cuando la caja se queda sin Internet (Wi-Fi o cable).
+    private lateinit var cm: ConnectivityManager
+    private lateinit var noNet: LinearLayout
+    private lateinit var noNetWifiButton: Button
+    private var noNetworkOpen = false
+    private val lostCheck = Runnable { if (opened && !isOnline()) showNoNetwork() }
+    private val netCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { main.post { onNetworkBack() } }
+        override fun onLost(network: Network) { main.post { onNetworkMaybeLost() } }
+        override fun onUnavailable() { main.post { onNetworkMaybeLost() } }
+    }
     // Sólo cuando no hay canales y existe URL, reintentar sin exponer el panel técnico.
     private val retryEmptyPlaylist = object : Runnable {
         override fun run() {
@@ -129,6 +144,7 @@ class MainActivity : Activity() {
             or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         repo = PlaylistRepository(this)
+        cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         buildUi()
         showSplash()
         engine = JrEngine(this, { state -> runOnUiThread { playerStatus(state) } },
@@ -161,6 +177,9 @@ class MainActivity : Activity() {
         main.postDelayed(retryEmptyPlaylist, 60_000L)
         main.postDelayed(dismissSplash, 3200L)
         Updater.start(this)
+        // Vigilar la conexión: si no hay Internet, avisar al cliente con un acceso seguro al Wi-Fi.
+        runCatching { cm.registerDefaultNetworkCallback(netCallback) }
+        if (!isOnline()) main.post { showNoNetwork() }
     }
 
     private fun buildUi() {
@@ -237,6 +256,40 @@ class MainActivity : Activity() {
         root.addView(guide, FrameLayout.LayoutParams(-1, -1).apply {
             leftMargin = dp(32); rightMargin = dp(32); topMargin = dp(27); bottomMargin = dp(27)
         })
+
+        // Click TV 017: aviso de "SIN INTERNET" para el cliente.
+        // Da un acceso directo y seguro SOLO a la lista de Wi-Fi de Android,
+        // sin exponer los ajustes generales ni el menú técnico (gesto MENU x5).
+        noNet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(40), dp(34), dp(40), dp(34))
+            background = rounded(dark, 20)
+            visibility = View.GONE
+        }
+        noNet.addView(text("SIN CONEXIÓN A INTERNET", 32, accent, true), linear(-2, -2, Gravity.CENTER_HORIZONTAL))
+        noNet.addView(text(
+            "La caja no tiene Internet en este momento.\n\n" +
+            "Para volver a ver los canales, conectate a tu red Wi-Fi.\n" +
+            "Si cambiaste la contraseña de tu Wi-Fi, acá podés cargar la nueva.",
+            18, Color.WHITE, false).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(20), dp(10), dp(22))
+            }, linear(dp(560), -2))
+        val noNetButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        noNetWifiButton = button("Conectarme al Wi-Fi") { openSystemSettings(Settings.ACTION_WIFI_SETTINGS) }
+        noNetButtons.addView(noNetWifiButton, linear(dp(260), dp(58)).apply { rightMargin = dp(12) })
+        noNetButtons.addView(button("Reintentar") { retryNetworkNow() }, linear(dp(200), dp(58)).apply { leftMargin = dp(12) })
+        noNet.addView(noNetButtons, linear(-2, -2, Gravity.CENTER_HORIZONTAL))
+        noNet.addView(text("Usá las flechas y OK del control remoto", 13, Color.LTGRAY, false).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(18), 0, 0)
+        }, linear(-2, -2, Gravity.CENTER_HORIZONTAL))
+        root.addView(noNet, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+
         setContentView(root)
     }
 
@@ -855,6 +908,12 @@ class MainActivity : Activity() {
             }
             return true
         }
+        // Con el aviso de SIN INTERNET en pantalla, las flechas y OK mueven el foco
+        // entre sus dos botones (navegación estándar de Android). VOLVER no cierra la app.
+        if (noNetworkOpen) {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) return true
+            return super.dispatchKeyEvent(event)
+        }
         if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
         technicalMenuGesture.reset()
         when (event.keyCode) {
@@ -910,6 +969,63 @@ class MainActivity : Activity() {
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun isOnline(): Boolean {
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun showNoNetwork() {
+        if (!opened) return
+        noNetworkOpen = true
+        guideOpen = false
+        guide.visibility = View.GONE
+        welcome.visibility = View.GONE
+        info.visibility = View.GONE
+        status.visibility = View.GONE
+        noNet.visibility = View.VISIBLE
+        noNet.post { noNetWifiButton.requestFocus() }
+    }
+
+    private fun hideNoNetwork() {
+        if (!noNetworkOpen && noNet.visibility != View.VISIBLE) return
+        noNetworkOpen = false
+        noNet.visibility = View.GONE
+        if (channels.isEmpty())
+            showWelcome(if (repo.url.isNotBlank()) "SIN SEÑAL\nEsperando conexión" else "SIN CANALES\nContactá al administrador")
+        else root.requestFocus()
+    }
+
+    /** El cliente puede quedarse sin Internet si cambia la clave de su Wi-Fi o se
+     *  desenchufa el cable. No tocamos la configuración de Android por él: sólo
+     *  le abrimos la lista de Wi-Fi y reintentamos solos cuando la red vuelve. */
+    private fun onNetworkMaybeLost() {
+        if (!opened) return
+        main.removeCallbacks(lostCheck)
+        main.postDelayed(lostCheck, 1_500L)
+    }
+
+    private fun onNetworkBack() {
+        if (!opened || !isOnline()) return
+        val recovering = noNetworkOpen
+        main.removeCallbacks(lostCheck)
+        hideNoNetwork()
+        if (recovering) {
+            if (repo.url.isNotBlank()) refreshList(false)
+            if (channels.isNotEmpty()) playCurrent(false)
+        }
+    }
+
+    private fun retryNetworkNow() {
+        if (isOnline()) {
+            hideNoNetwork()
+            if (channels.isEmpty() && repo.url.isNotBlank()) refreshList(false)
+            else if (channels.isNotEmpty()) playCurrent(false)
+        } else {
+            toast("Todavía sin Internet. Revisá tu Wi-Fi o el cable y volvé a intentar.")
+        }
     }
 
     private fun showInfo(message: String, permanent: Boolean = false) {
@@ -1009,6 +1125,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         opened = false
         main.removeCallbacksAndMessages(null)
+        runCatching { cm.unregisterNetworkCallback(netCallback) }
         pairingDialog?.dismiss()
         remote.stop()
         engine.release()

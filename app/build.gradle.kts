@@ -6,8 +6,8 @@ android {
         applicationId = "com.tvnetsolutions.jrplayer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "ClickTV.016"
+        versionCode = 17
+        versionName = "ClickTV.017"
     }
     signingConfigs {
         getByName("debug") {
